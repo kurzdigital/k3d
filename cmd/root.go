@@ -206,8 +206,11 @@ func initRuntime() {
 		l.Log().Fatalln(err)
 	}
 	runtimes.SelectedRuntime = runtime
-	if rtinfo, err := runtime.Info(); err == nil {
-		l.Log().Debugf("Runtime Info:\n%+v", rtinfo)
+	// Only ask for the info when it gets logged: Podman takes seconds to answer.
+	if l.Log().IsLevelEnabled(logrus.DebugLevel) {
+		if rtinfo, err := runtime.Info(); err == nil {
+			l.Log().Debugf("Runtime Info:\n%+v", rtinfo)
+		}
 	}
 }
 

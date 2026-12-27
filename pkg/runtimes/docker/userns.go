@@ -24,12 +24,13 @@ package docker
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"strings"
-	"sync"
 
 	"github.com/docker/docker/api/types"
 	docker "github.com/docker/docker/api/types/container"
+	dockerclient "github.com/docker/docker/client"
 	l "github.com/k3d-io/k3d/v5/pkg/logger"
 	k3d "github.com/k3d-io/k3d/v5/pkg/types"
 )
@@ -38,13 +39,6 @@ const (
 	usernsHost   docker.UsernsMode = "host"
 	usernsKeepID docker.UsernsMode = "keep-id"
 )
-
-// detectedUserns keeps the answer for the life of the process: Podman takes
-// seconds for each version and info request, and this is asked for every node.
-var detectedUserns struct {
-	sync.Mutex
-	mode docker.UsernsMode
-}
 
 // nodeUsernsMode picks the user namespace for node containers.
 //
@@ -57,49 +51,62 @@ func nodeUsernsMode(ctx context.Context) docker.UsernsMode {
 	if mode := os.Getenv(k3d.K3dEnvNodeUserns); mode != "" {
 		return docker.UsernsMode(mode)
 	}
-	detectedUserns.Lock()
-	defer detectedUserns.Unlock()
-	if detectedUserns.mode != "" {
-		return detectedUserns.mode
-	}
 	mode, err := detectUsernsMode(ctx)
 	if err != nil {
 		l.Log().Warnf("could not detect whether the runtime is rootless Podman, assuming it is not: %v", err)
 		return usernsHost
 	}
-	detectedUserns.mode = mode
 	return mode
 }
 
 func detectUsernsMode(ctx context.Context) (docker.UsernsMode, error) {
+	info, err := systemInfo(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !isRootless(info.SecurityOptions) {
+		return usernsHost, nil
+	}
+
 	client, err := GetDockerClient()
 	if err != nil {
 		return "", err
 	}
 	defer client.Close()
-
-	version, err := client.ServerVersion(ctx)
+	podman, err := isPodman(ctx, client)
 	if err != nil {
 		return "", err
 	}
-	if !isPodman(version) {
-		return usernsHost, nil
+	if podman {
+		return usernsKeepID, nil
 	}
-	info, err := client.Info(ctx)
+	return usernsHost, nil
+}
+
+// isPodman tells Podman from Docker. Podman sends its own header with every
+// response; its version endpoint would work too, but is as slow as info.
+func isPodman(ctx context.Context, client dockerclient.APIClient) (bool, error) {
+	if !strings.HasPrefix(client.DaemonHost(), "unix://") {
+		version, err := client.ServerVersion(ctx)
+		if err != nil {
+			return false, err
+		}
+		return hasPodmanComponent(version), nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/_ping", nil)
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	return usernsModeFor(version, info.SecurityOptions), nil
+	resp, err := client.HTTPClient().Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	return resp.Header.Get("Libpod-API-Version") != "", nil
 }
 
-func usernsModeFor(version types.Version, securityOptions []string) docker.UsernsMode {
-	if isPodman(version) && isRootless(securityOptions) {
-		return usernsKeepID
-	}
-	return usernsHost
-}
-
-func isPodman(version types.Version) bool {
+func hasPodmanComponent(version types.Version) bool {
 	for _, c := range version.Components {
 		if strings.HasPrefix(c.Name, "Podman") {
 			return true

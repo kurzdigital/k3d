@@ -26,21 +26,45 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
+	"github.com/docker/docker/api/types/system"
 	runtimeTypes "github.com/k3d-io/k3d/v5/pkg/runtimes/types"
 )
 
-func (d Docker) Info() (*runtimeTypes.RuntimeInfo, error) {
-	// create docker client
+// cachedSystemInfo keeps the runtime's info for the life of the process. Podman
+// looks up the distribution package of each of its components for every info
+// request, which takes seconds, and k3d needs the info several times.
+var cachedSystemInfo struct {
+	sync.Mutex
+	info *system.Info
+}
+
+func systemInfo(ctx context.Context) (*system.Info, error) {
+	cachedSystemInfo.Lock()
+	defer cachedSystemInfo.Unlock()
+	if cachedSystemInfo.info != nil {
+		return cachedSystemInfo.info, nil
+	}
+
 	docker, err := GetDockerClient()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create docker client: %w", err)
 	}
 	defer docker.Close()
 
-	info, err := docker.Info(context.Background())
+	info, err := docker.Info(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("docker failed to provide info output: %w", err)
+	}
+	cachedSystemInfo.info = &info
+	return &info, nil
+}
+
+func (d Docker) Info() (*runtimeTypes.RuntimeInfo, error) {
+	info, err := systemInfo(context.Background())
+	if err != nil {
+		return nil, err
 	}
 
 	runtimeInfo := runtimeTypes.RuntimeInfo{
