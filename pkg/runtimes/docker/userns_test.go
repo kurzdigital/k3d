@@ -24,22 +24,76 @@ package docker
 
 import (
 	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path"
+	"path/filepath"
 	"testing"
 
 	"github.com/docker/docker/api/types"
 	docker "github.com/docker/docker/api/types/container"
 	k3d "github.com/k3d-io/k3d/v5/pkg/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func TestUsernsModeFor(t *testing.T) {
-	podman := types.Version{Components: []types.ComponentVersion{{Name: "Podman Engine"}, {Name: "Conmon"}}}
-	engine := types.Version{Components: []types.ComponentVersion{{Name: "Engine"}, {Name: "containerd"}}}
+// fakeRuntime serves the endpoints the detection uses and counts the requests.
+func fakeRuntime(t *testing.T, securityOptions string, podman bool) map[string]int {
+	socket := filepath.Join(t.TempDir(), "runtime.sock")
+	listener, err := net.Listen("unix", socket)
+	require.NoError(t, err)
 
-	assert.Equal(t, usernsKeepID, usernsModeFor(podman, []string{"name=seccomp,profile=default", "name=rootless"}))
-	assert.Equal(t, usernsHost, usernsModeFor(podman, []string{"name=seccomp,profile=default"}))
-	assert.Equal(t, usernsHost, usernsModeFor(engine, []string{"name=rootless", "name=cgroupns"}))
-	assert.Equal(t, usernsHost, usernsModeFor(engine, nil))
+	requests := map[string]int{}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests[path.Base(r.URL.Path)]++
+		if podman {
+			w.Header().Set("Libpod-API-Version", "6.2.1")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if path.Base(r.URL.Path) == "info" {
+			fmt.Fprintf(w, `{"SecurityOptions": [%s]}`, securityOptions)
+		}
+	}))
+	server.Listener.Close()
+	server.Listener = listener
+	server.Start()
+
+	t.Setenv("DOCKER_HOST", "unix://"+socket)
+	cachedSystemInfo.info = nil
+	t.Cleanup(func() {
+		server.Close()
+		cachedSystemInfo.info = nil
+	})
+	return requests
+}
+
+func TestNodeUsernsModeDetection(t *testing.T) {
+	tests := map[string]struct {
+		securityOptions string
+		podman          bool
+		want            docker.UsernsMode
+	}{
+		"rootless Podman": {`"name=seccomp,profile=default", "name=rootless"`, true, usernsKeepID},
+		"rootful Podman":  {`"name=seccomp,profile=default"`, true, usernsHost},
+		"rootless Docker": {`"name=rootless", "name=cgroupns"`, false, usernsHost},
+		"rootful Docker":  {`"name=cgroupns"`, false, usernsHost},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			requests := fakeRuntime(t, tt.securityOptions, tt.podman)
+			assert.Equal(t, tt.want, nodeUsernsMode(context.Background()))
+			assert.Equal(t, tt.want, nodeUsernsMode(context.Background()))
+			assert.Equal(t, 1, requests["info"], "info is slow on Podman, ask once")
+			assert.Zero(t, requests["version"], "version is slow on Podman")
+		})
+	}
+}
+
+func TestHasPodmanComponent(t *testing.T) {
+	assert.True(t, hasPodmanComponent(types.Version{Components: []types.ComponentVersion{{Name: "Podman Engine"}, {Name: "Conmon"}}}))
+	assert.False(t, hasPodmanComponent(types.Version{Components: []types.ComponentVersion{{Name: "Engine"}, {Name: "containerd"}}}))
 }
 
 func TestNodeUsernsModeOverride(t *testing.T) {
