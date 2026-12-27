@@ -60,8 +60,17 @@ Set `DOCKER_HOST` when running k3d:
 XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock
 export DOCKER_SOCK=$XDG_RUNTIME_DIR/podman/podman.sock
-k3d cluster create
+k3d cluster create --subnet auto --k3s-arg '--kubelet-arg=feature-gates=KubeletInUserNamespace=true@all'
 ```
+
+- `KubeletInUserNamespace` is required, because the kubelet has no access to some kernel settings and devices in a user namespace.
+- `--subnet auto` gives the server and agent nodes static IPs. Podman assigns a new IP on every container start, but k3s nodes have to keep theirs. Without it, the cluster does not come back after `k3d cluster stop` and `k3d cluster start`. This applies to rootful Podman as well.
+
+#### User namespaces and host mounts
+
+k3d creates the nodes with `userns=keep-id`, so your UID is the same inside the nodes and on the host. A pod that runs with your UID can write to a host path mounted with `--volume`, and the files belong to you. Files written by root in a pod belong to one of your subordinate UIDs. Use `podman unshare` to remove them.
+
+Set `K3D_NODE_USERNS` to use another mode, e.g. `K3D_NODE_USERNS=host` for Podman's default mapping.
 
 #### Using cgroup (v2)
 
