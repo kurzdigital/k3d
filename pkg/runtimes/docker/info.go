@@ -56,6 +56,7 @@ func (d Docker) Info() (*runtimeTypes.RuntimeInfo, error) {
 		InfoName:         info.Name,
 		HasNvidiaCDI:     hasNvidiaCDIDevice(info.DiscoveredDevices),
 		HasNvidiaRuntime: hasNvidiaRuntime(info.Runtimes, info.DefaultRuntime),
+		NodesKeepID:      strings.HasPrefix(string(nodeUsernsMode(context.Background())), string(usernsKeepID)),
 	}
 
 	// Get the backing filesystem for the storage driver

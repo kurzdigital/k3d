@@ -42,6 +42,9 @@ type RuntimeInfo struct {
 	// the daemon default. Used together with HasNvidiaCDI to decide whether
 	// NVIDIA GPU passthrough can work at all.
 	HasNvidiaRuntime bool `json:"hasnvidiaruntime,omitempty"`
+	// NodesKeepID reports that node containers run with userns=keep-id (rootless
+	// Podman). Their root then maps to a subordinate UID on the host.
+	NodesKeepID bool `json:"nodeskeepid,omitempty"`
 }
 
 type NodeLogsOpts struct {
