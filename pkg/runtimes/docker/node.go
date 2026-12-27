@@ -158,6 +158,12 @@ func (d Docker) StopNode(ctx context.Context, node *k3d.Node) error {
 
 	// actually stop the container
 	if err := docker.ContainerStop(ctx, nodeContainer.ID, container.StopOptions{}); err != nil {
+		// Rootless Podman can report an error from its network cleanup although
+		// the container is stopped.
+		if details, inspectErr := docker.ContainerInspect(ctx, nodeContainer.ID); inspectErr == nil && details.State != nil && !details.State.Running {
+			l.Log().Warnf("Node '%s' is stopped, but the runtime reported: %v", node.Name, err)
+			return nil
+		}
 		return fmt.Errorf("docker failed to stop the container '%s': %w", nodeContainer.ID, err)
 	}
 
