@@ -57,12 +57,7 @@ func ProcessSimpleConfig(simpleConfig *conf.SimpleConfig, runtime k3drt.Runtime)
 		}
 	}
 
-	if opts := simpleConfig.Options.Runtime; opts.AutoGPU != "" && opts.AutoGPU != string(gpu.VendorNone) && nodesKeepID(runtime) {
-		// Podman already passes every host device into a privileged rootless
-		// container. Requesting one again fails: the node's root is a subordinate
-		// UID here and may not open devices such as /dev/dri/card0.
-		l.Log().Infoln("[auto-gpu] Nodes run with userns=keep-id and see all host devices already. No device request added; driver libraries are not injected.")
-	} else if err := applyAutoGPU(simpleConfig, runtimeNvidiaSupport(runtime)); err != nil {
+	if err := applyAutoGPU(simpleConfig, runtimeNvidiaSupport(runtime), keepIDNodes(runtime)); err != nil {
 		return err
 	}
 
@@ -97,17 +92,30 @@ func runtimeNvidiaSupport(runtime k3drt.Runtime) func() nvidiaSupport {
 	}
 }
 
-// nodesKeepID reports whether the runtime starts nodes with userns=keep-id.
-func nodesKeepID(runtime k3drt.Runtime) bool {
-	if runtime == nil {
-		return false
+// keepIDSupport describes nodes that run with userns=keep-id (rootless Podman).
+// Podman passes every host device into such a privileged container by itself.
+type keepIDSupport struct {
+	Enabled bool // nodes run with userns=keep-id
+	CDI     bool // a CDI device can be requested on top, which adds the driver libraries
+}
+
+// keepIDNodes builds the keep-id probe for applyAutoGPU.
+//
+// runc cannot start a privileged keep-id container with a CDI device: the node's
+// root is a subordinate UID there and may not open devices such as
+// /dev/dri/card0, which runc does to verify them. crun does not open them.
+func keepIDNodes(runtime k3drt.Runtime) func() keepIDSupport {
+	return func() keepIDSupport {
+		if runtime == nil {
+			return keepIDSupport{}
+		}
+		info, err := runtime.Info()
+		if err != nil {
+			l.Log().Debugf("[auto-gpu] could not query runtime info for the user namespace mode: %v", err)
+			return keepIDSupport{}
+		}
+		return keepIDSupport{Enabled: info.NodesKeepID, CDI: info.OCIRuntime != "runc"}
 	}
-	info, err := runtime.Info()
-	if err != nil {
-		l.Log().Debugf("[auto-gpu] could not query runtime info for the user namespace mode: %v", err)
-		return false
-	}
-	return info.NodesKeepID
 }
 
 // applyAutoGPU resolves the --auto-gpu flag (if set) to a vendor and merges
@@ -115,9 +123,9 @@ func nodesKeepID(runtime k3drt.Runtime) bool {
 // without overwriting values the user already supplied explicitly. This way
 // the rest of the pipeline doesn't need to know about auto-detection.
 //
-// queryNvidiaSupport is injected (rather than queried inline) so the branching
+// The queries are injected (rather than run inline) so the branching
 // can be tested without a live container runtime.
-func applyAutoGPU(simpleConfig *conf.SimpleConfig, queryNvidiaSupport func() nvidiaSupport) error {
+func applyAutoGPU(simpleConfig *conf.SimpleConfig, queryNvidiaSupport func() nvidiaSupport, queryKeepID func() keepIDSupport) error {
 	if simpleConfig.Options.Runtime.AutoGPU == "" {
 		return nil
 	}
@@ -145,6 +153,17 @@ func applyAutoGPU(simpleConfig *conf.SimpleConfig, queryNvidiaSupport func() nvi
 	case gpu.VendorUnknown:
 		l.Log().Warnln("[auto-gpu] WSL2 GPU passthrough is configured (/dev/dxg present) but vendor detection failed. Install vulkan-tools or mesa-utils, or pass --auto-gpu=<nvidia|amd|intel> explicitly.")
 		return nil
+	}
+
+	if keepID := queryKeepID(); keepID.Enabled {
+		if vendor != gpu.VendorNVIDIA {
+			l.Log().Infoln("[auto-gpu] Nodes run with userns=keep-id and see all host devices already. No device request added.")
+			return nil
+		}
+		if !keepID.CDI {
+			l.Log().Warnln("[auto-gpu] NVIDIA GPU detected, but runc cannot pass it to nodes that run with userns=keep-id, so pods get no GPU. Install crun and make it the default runtime of Podman.")
+			return nil
+		}
 	}
 
 	cdi := false
