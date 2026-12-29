@@ -43,4 +43,8 @@ const (
 
 	// User namespace mode of the node containers, instead of the detected one
 	K3dEnvNodeUserns = "K3D_NODE_USERNS"
+
+	// K3dEnvNvidiaCDI, if true, declares that the runtime knows an "nvidia.com/gpu" CDI
+	// device although its info does not list one (Podman 5).
+	K3dEnvNvidiaCDI = "K3D_NVIDIA_CDI"
 )

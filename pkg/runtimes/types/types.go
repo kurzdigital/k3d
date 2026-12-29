@@ -45,6 +45,8 @@ type RuntimeInfo struct {
 	// NodesKeepID reports that node containers run with userns=keep-id (rootless
 	// Podman). Their root then maps to a subordinate UID on the host.
 	NodesKeepID bool `json:"nodeskeepid,omitempty"`
+	// OCIRuntime is the name of the default low-level runtime, e.g. "runc" or "crun".
+	OCIRuntime string `json:"ociruntime,omitempty"`
 }
 
 type NodeLogsOpts struct {

@@ -95,6 +95,7 @@ func TestApplyAutoGPU(t *testing.T) {
 		gpuRequest     string // pre-set explicit --gpus
 		devices        []string
 		support        func() nvidiaSupport
+		keepID         keepIDSupport
 		wantErr        bool
 		wantGPURequest string
 		wantDevices    []string
@@ -166,6 +167,24 @@ func TestApplyAutoGPU(t *testing.T) {
 			wantGPURequest: "",
 			wantDevices:    []string{"/dev/dri:/dev/dri:rwm"},
 		},
+		{
+			name:        "keep-id with crun requests the CDI device",
+			autoGPU:     "nvidia",
+			support:     supportCDIOnly,
+			keepID:      keepIDSupport{Enabled: true, CDI: true},
+			wantDevices: []string{"nvidia.com/gpu=all"},
+		},
+		{
+			name:    "keep-id with runc requests nothing",
+			autoGPU: "nvidia",
+			support: supportCDIOnly,
+			keepID:  keepIDSupport{Enabled: true},
+		},
+		{
+			name:    "keep-id nodes see intel devices without a request",
+			autoGPU: "intel",
+			keepID:  keepIDSupport{Enabled: true, CDI: true},
+		},
 	}
 
 	for _, c := range cases {
@@ -175,7 +194,7 @@ func TestApplyAutoGPU(t *testing.T) {
 			cfg.Options.Runtime.GPURequest = c.gpuRequest
 			cfg.Options.Runtime.Devices = c.devices
 
-			err := applyAutoGPU(cfg, c.support)
+			err := applyAutoGPU(cfg, c.support, func() keepIDSupport { return c.keepID })
 			if c.wantErr {
 				require.Error(t, err)
 				return
@@ -196,7 +215,7 @@ func TestApplyAutoGPUExplicitConfigSkipsDetection(t *testing.T) {
 	cfg.Options.Runtime.AutoGPU = "auto"
 	cfg.Options.Runtime.GPURequest = "all"
 
-	require.NoError(t, applyAutoGPU(cfg, nil))
+	require.NoError(t, applyAutoGPU(cfg, nil, nil))
 	require.Equal(t, "all", cfg.Options.Runtime.GPURequest)
 	require.Empty(t, cfg.Options.Runtime.Devices)
 }

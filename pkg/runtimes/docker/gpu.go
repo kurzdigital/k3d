@@ -23,9 +23,12 @@ THE SOFTWARE.
 package docker
 
 import (
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/docker/docker/api/types/system"
+	k3d "github.com/k3d-io/k3d/v5/pkg/types"
 )
 
 // nvidiaCDIKind is the CDI device-kind k3d cares about. A CDI device ID is a
@@ -44,6 +47,13 @@ func hasNvidiaCDIDevice(devices []system.DeviceInfo) bool {
 		}
 	}
 	return false
+}
+
+// nvidiaCDIDeclared reports whether the caller vouches for an `nvidia.com/gpu` CDI
+// device. Podman 5 passes CDI devices on, but does not list them in its info.
+func nvidiaCDIDeclared() bool {
+	declared, _ := strconv.ParseBool(os.Getenv(k3d.K3dEnvNvidiaCDI))
+	return declared
 }
 
 // hasNvidiaRuntime reports whether the daemon has an "nvidia" runtime
