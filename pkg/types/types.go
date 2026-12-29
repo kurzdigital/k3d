@@ -98,6 +98,7 @@ const (
 	LabelRegistryPortInternal    string = "k3s.registry.port.internal"
 	LabelNodeStaticIP            string = "k3d.node.staticIP"
 	LabelNodeDockerRuntime       string = "k3d.node.dockerRuntime"
+	LabelNodeCDIDevices          string = "k3d.node.cdiDevices"
 )
 
 // DoNotCopyServerFlags defines a list of commands/args that shouldn't be copied from an existing node when adding a similar node to a cluster
