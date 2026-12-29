@@ -421,3 +421,36 @@ func TestTranslateContainerDetailsToNodeDockerRuntimeDaemonDefault(t *testing.T)
 	require.NoError(t, err)
 	assert.Empty(t, node.DockerRuntime, "a daemon-resolved runtime without the runtime label must not be adopted as an explicit DockerRuntime")
 }
+
+// Podman does not report device requests when it describes a container. The label has to
+// bring the CDI device back, or a replaced node would silently lose the GPU.
+func TestCDIDevicesLabelRoundTrip(t *testing.T) {
+	source := map[string]string{k3d.LabelRole: string(k3d.ServerRole)}
+	for k, v := range k3d.DefaultRuntimeLabels {
+		source[k] = v
+	}
+	labels := withCDIDevicesLabel(source, []string{"/dev/kfd", "nvidia.com/gpu=all"})
+	assert.Equal(t, "nvidia.com/gpu=all", labels[k3d.LabelNodeCDIDevices])
+	assert.NotContains(t, source, k3d.LabelNodeCDIDevices, "the node's own labels stay as they are")
+	assert.NotContains(t, withCDIDevicesLabel(labels, nil), k3d.LabelNodeCDIDevices, "a removed device leaves no label")
+
+	for name, requests := range map[string][]container.DeviceRequest{
+		"Podman": nil,
+		"Docker": {{Driver: "cdi", DeviceIDs: []string{"nvidia.com/gpu=all"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			node, err := TranslateContainerDetailsToNode(dockertypes.ContainerJSON{
+				ContainerJSONBase: &container.ContainerJSONBase{
+					Name:       "/test",
+					Image:      "rancher/k3s:v0.9.0",
+					State:      &container.State{Running: false, Status: "exited"},
+					HostConfig: &container.HostConfig{Resources: container.Resources{DeviceRequests: requests}},
+				},
+				Config:          &container.Config{Labels: labels},
+				NetworkSettings: &container.NetworkSettings{},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, []string{"nvidia.com/gpu=all"}, node.Devices)
+		})
+	}
+}

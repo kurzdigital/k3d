@@ -25,6 +25,7 @@ package docker
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"strconv"
@@ -84,7 +85,7 @@ func TranslateNodeToContainer(node *k3d.Node) (*NodeInDocker, error) {
 	containerConfig.Env = node.Env
 
 	/* Labels */
-	containerConfig.Labels = node.RuntimeLabels // has to include the role
+	containerConfig.Labels = withCDIDevicesLabel(node.RuntimeLabels, node.Devices) // has to include the role
 
 	/* Ulimits */
 	if len(node.RuntimeUlimits) > 0 {
@@ -416,11 +417,17 @@ func TranslateContainerDetailsToNode(containerDetails types.ContainerJSON) (*k3d
 		}
 		devices = append(devices, spec)
 	}
+	var cdiDevices []string
 	for _, dr := range containerDetails.HostConfig.DeviceRequests {
 		if dr.Driver == "cdi" {
-			devices = append(devices, dr.DeviceIDs...)
+			cdiDevices = append(cdiDevices, dr.DeviceIDs...)
 		}
 	}
+	// Podman does not report the requests, then only the label tells.
+	if label := labels[k3d.LabelNodeCDIDevices]; len(cdiDevices) == 0 && label != "" {
+		cdiDevices = strings.Split(label, ",")
+	}
+	devices = append(devices, cdiDevices...)
 
 	// Prefer the image *reference* the container was created with over the
 	// resolved image ID (ContainerJSONBase.Image is a sha256 digest): specs
@@ -454,6 +461,29 @@ func TranslateContainerDetailsToNode(containerDetails types.ContainerJSON) (*k3d
 		DockerRuntime: labels[k3d.LabelNodeDockerRuntime], // NOT HostConfig.Runtime: that reflects the daemon's *resolved* runtime, which would pin the daemon default on recreation (and misreport "nvidia" on default-runtime=nvidia hosts)
 	}
 	return node, nil
+}
+
+// withCDIDevicesLabel returns the labels plus one that names the CDI devices a node
+// requests, so that a replacement of the node can request them again.
+func withCDIDevicesLabel(labels map[string]string, devices []string) map[string]string {
+	cdi := []string{}
+	for _, spec := range devices {
+		if spec = strings.TrimSpace(spec); spec != "" && !strings.HasPrefix(spec, "/") {
+			cdi = append(cdi, spec)
+		}
+	}
+	if _, labelled := labels[k3d.LabelNodeCDIDevices]; len(cdi) == 0 && !labelled {
+		return labels
+	}
+	result := maps.Clone(labels)
+	if result == nil {
+		result = map[string]string{}
+	}
+	delete(result, k3d.LabelNodeCDIDevices)
+	if len(cdi) > 0 {
+		result[k3d.LabelNodeCDIDevices] = strings.Join(cdi, ",")
+	}
+	return result
 }
 
 // parsePathDeviceMapping parses a Docker-style path device spec into a
