@@ -571,3 +571,32 @@ func TestDiffClusterSpecClusterLevel(t *testing.T) {
 		assert.Contains(t, diff.NotDiffable[0], "hostAliases")
 	})
 }
+
+// Podman reports defaults of its own in every container. They are no change, but a
+// removed or changed value still is.
+func TestDiffNodeSpecPodman(t *testing.T) {
+	podmanEnv := []string{"HOME=/", "HOSTNAME=k3d-test-server-0", "container=podman", "NVIDIA_VISIBLE_DEVICES=void"}
+	target := func(env, volumes []string) *k3d.Node {
+		return targetNode("k3d-test-server-0", k3d.ServerRole, "rancher/k3s:v1", nil, env, volumes, nil)
+	}
+	fields := func(diff NodeSpecDiff) []string {
+		names := []string{}
+		for _, change := range diff.Changes {
+			names = append(names, change.Field)
+		}
+		return names
+	}
+	actual := reconstructedServer("k3d-test-server-0", nil, append([]string{"FOO=bar"}, podmanEnv...),
+		[]string{"/a:/b:rprivate,nosuid,nodev,rbind", "/c:/d:ro,rprivate,nosuid,nodev,rbind"}, nil)
+	actual.Image = "rancher/k3s:v1"
+
+	require.Empty(t, fields(diffNodeSpec(target([]string{"FOO=bar"}, []string{"/a:/b", "/c:/d:ro"}), actual)))
+	require.Equal(t, []string{"volumes"}, fields(diffNodeSpec(target([]string{"FOO=bar"}, []string{"/a:/b", "/c:/d"}), actual)))
+	require.Equal(t, []string{"env"}, fields(diffNodeSpec(target(nil, []string{"/a:/b", "/c:/d:ro"}), actual)))
+	require.Equal(t, []string{"env"}, fields(diffNodeSpec(target([]string{"FOO=bar", "HOME=/root"}, []string{"/a:/b", "/c:/d:ro"}), actual)))
+
+	// Without Podman's marker, the same variables were set on purpose.
+	docker := reconstructedServer("k3d-test-server-0", nil, []string{"HOSTNAME=x"}, nil, nil)
+	docker.Image = "rancher/k3s:v1"
+	require.Equal(t, []string{"env"}, fields(diffNodeSpec(target(nil, nil), docker)))
+}

@@ -24,6 +24,7 @@ package client
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -176,6 +177,77 @@ func preservedEnv(env []string) []string {
 		if _, keep := preservedEnvKeys[key]; keep {
 			result = append(result, e)
 		}
+	}
+	return result
+}
+
+// podmanEnvMarker is set by Podman in every container, next to HOME and HOSTNAME.
+const podmanEnvMarker = "container=podman"
+
+// podmanEnvKeys are env vars that Podman reports as part of the container's own
+// configuration, although nobody asked for them: its defaults, and those from the
+// CDI spec of an NVIDIA GPU. Docker adds the same ones without reporting them.
+var podmanEnvKeys = map[string]struct{}{
+	"HOME":                   {},
+	"HOSTNAME":               {},
+	"container":              {},
+	"NVIDIA_VISIBLE_DEVICES": {},
+	"NVIDIA_CTK_LIBCUDA_DIR": {},
+}
+
+// withoutPodmanEnv drops what Podman has added to a node's env. A variable that the
+// config sets as well stays, so that a different value is still found.
+func withoutPodmanEnv(actual, target []string) []string {
+	if !slices.Contains(actual, podmanEnvMarker) {
+		return actual
+	}
+	wanted := map[string]struct{}{}
+	for _, e := range target {
+		key, _, _ := strings.Cut(e, "=")
+		wanted[key] = struct{}{}
+	}
+	result := []string{}
+	for _, e := range actual {
+		key, _, _ := strings.Cut(e, "=")
+		_, added := podmanEnvKeys[key]
+		if _, keep := wanted[key]; added && !keep {
+			continue
+		}
+		result = append(result, e)
+	}
+	return result
+}
+
+// defaultMountOptions are the bind mount options that Podman reports for every
+// mount, whether they were asked for or not.
+var defaultMountOptions = map[string]struct{}{
+	"rw":       {},
+	"rprivate": {},
+	"nosuid":   {},
+	"nodev":    {},
+	"rbind":    {},
+}
+
+// normalizeVolumes brings volume specs into a comparable form: without default
+// options, the other options sorted.
+func normalizeVolumes(volumes []string) []string {
+	result := make([]string, 0, len(volumes))
+	for _, v := range volumes {
+		parts := strings.SplitN(v, ":", 3)
+		if len(parts) == 3 {
+			options := []string{}
+			for _, o := range strings.Split(parts[2], ",") {
+				if _, isDefault := defaultMountOptions[o]; !isDefault {
+					options = append(options, o)
+				}
+			}
+			sort.Strings(options)
+			v = parts[0] + ":" + parts[1]
+			if len(options) > 0 {
+				v += ":" + strings.Join(options, ",")
+			}
+		}
+		result = append(result, v)
 	}
 	return result
 }
@@ -358,7 +430,7 @@ func diffNodeSpec(target, actual *k3d.Node) NodeSpecDiff {
 		compare("image", []string{normalizeImageRef(actual.Image)}, []string{normalizeImageRef(target.Image)})
 	}
 
-	compare("volumes", sortedSet(userScopeVolumes(actual.Volumes)), sortedSet(target.Volumes))
+	compare("volumes", sortedSet(normalizeVolumes(userScopeVolumes(actual.Volumes))), sortedSet(normalizeVolumes(target.Volumes)))
 
 	curArgs, curNodeLabels := userScopeArgs(actual)
 	// The target node comes straight from the transform: Args holds the
@@ -366,7 +438,7 @@ func diffNodeSpec(target, actual *k3d.Node) NodeSpecDiff {
 	compare("k3sArgs", sortedSet(curArgs), sortedSet(target.Args))
 	compare("k3sNodeLabels", labelsToSortedList(curNodeLabels), labelsToSortedList(target.K3sNodeLabels))
 
-	compare("env", sortedSet(userScopeEnv(actual.Env)), sortedSet(userScopeEnv(target.Env)))
+	compare("env", sortedSet(withoutPodmanEnv(userScopeEnv(actual.Env), target.Env)), sortedSet(userScopeEnv(target.Env)))
 
 	compare("memory", []string{normalizeMemory(actual.Memory)}, []string{normalizeMemory(target.Memory)})
 
