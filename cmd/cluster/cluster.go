@@ -49,6 +49,8 @@ func NewCmdCluster() *cobra.Command {
 		NewCmdClusterStop(),
 		NewCmdClusterDelete(),
 		NewCmdClusterRestart(),
+		NewCmdClusterRollout(),
+		NewCmdClusterUpdateEnvironment(),
 		NewCmdClusterList(),
 		NewCmdClusterEdit(),
 	)

@@ -41,9 +41,22 @@ func NewCmdClusterRestart() *cobra.Command {
 
 	// create new command
 	cmd := &cobra.Command{
-		Use:               "restart [NAME [NAME...] | --all]",
-		Short:             "Restart existing k3d cluster(s)",
-		Long:              `Restart existing k3d cluster(s).`,
+		Use:   "restart [NAME [NAME...] | --all]",
+		Short: "Restart existing k3d cluster(s)",
+		Long: `Restart existing k3d cluster(s).
+
+Stops every node in parallel and starts them again, re-running the
+cluster-level post-start phase: HostAliases injection into /etc/hosts
+and CoreDNS configmap rebuild.
+
+Other tools serve nearby use-cases more surgically:
+  - ` + "`cluster rollout`" + `              graceful per-node restart (pod cycling).
+  - ` + "`cluster update-environment`" + `   refresh the cluster's view of the host
+                                  (gateway IP, network members) without
+                                  restarting any container.
+
+Use ` + "`cluster restart`" + ` when you want both: stop everything, refresh
+environment state, start everything again.`,
 		ValidArgsFunction: util.ValidArgsAvailableClusters,
 		Run: func(cmd *cobra.Command, args []string) {
 			clusters := parseRestartClusterCmd(cmd, args)
