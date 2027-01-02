@@ -1035,79 +1035,117 @@ func NodeWaitForLogMessage(ctx context.Context, runtime runtimes.Runtime, node *
 		}
 	}(ctx, runtime, node, since, donechan)
 
-	// pre-building error message in case the node stops returning logs for some reason: to be enriched with scanner error
-	errMsg := fmt.Errorf("error waiting for log line `%s` from node '%s': stopped returning log lines", message, node.Name)
+	var (
+		previousline string // last line of the log
+		lastErr      error  // why the log could not be read, if that is the case
+		restarts     int    // runs that ended without a fatal log message
+	)
 
 	// Start loop to check log stream for specified log message.
 	// We're looping here, as sometimes the containers run into a crash loop, but *may* recover from that
-	// e.g. when a new server is joining an existing cluster and has to wait for another member to finish learning.
+	// e.g. when a new server is joining an existing cluster and has to wait for another member to finish learning,
+	// or when k3s or one of the entrypoint scripts fails once.
 	// The logstream returned by docker ends everytime the container restarts, so we have to start from the beginning.
-	for i := 0; i < backOffLimit; i++ {
-		// get the log stream (reader is following the logstream)
-		out, err := runtime.GetNodeLogs(ctx, node, since, &runtimeTypes.NodeLogsOpts{Follow: true})
-		if out != nil {
-			defer out.Close()
+	for i := 1; i <= backOffLimit; i++ {
+		var found bool
+		found, previousline, lastErr = nodeScanLogs(ctx, runtime, node, message, since)
+		if found {
+			l.Log().Debugf("Finished waiting for log message '%s' from node '%s'", message, node.Name)
+			return nil
 		}
-		if err != nil {
-			return fmt.Errorf("Failed waiting for log message '%s' from node '%s': %w", message, node.Name, err)
-		}
-
-		// We're scanning the logstream continuously line-by-line
-		scanner := bufio.NewScanner(out)
-		var previousline string
-
-		for scanner.Scan() {
-			select {
-			case <-ctx.Done():
-				if ctx.Err() == context.DeadlineExceeded {
-					d, ok := ctx.Deadline()
-					if ok {
-						l.Log().Debugf("NodeWaitForLogMessage: Context Deadline (%s) > Current Time (%s)", d, time.Now())
-					}
-					return fmt.Errorf("Context deadline exceeded while waiting for log message '%s' of node %s: %w", message, node.Name, ctx.Err())
-				}
-				return ctx.Err()
-			default:
-			}
-
-			if strings.Contains(os.Getenv(k3d.K3dEnvLogNodeWaitLogs), string(node.Role)) {
-				l.Log().Tracef(">>> Parsing log line: `%s`", scanner.Text())
-			}
-			// check if we can find the specified line in the log
-			if strings.Contains(strings.ToLower(scanner.Text()), message) {
-				l.Log().Tracef("Found target message `%s` in log line `%s`", message, scanner.Text())
-				l.Log().Debugf("Finished waiting for log message '%s' from node '%s'", message, node.Name)
-				return nil
-			}
-
-			previousline = scanner.Text()
+		if ctx.Err() != nil {
+			return fmt.Errorf("stopped waiting for log message '%s' of node %s: %w", message, node.Name, ctx.Err())
 		}
 
-		if e := scanner.Err(); e != nil {
-			errMsg = fmt.Errorf("%v: %w", errMsg, e)
-		}
-
-		out.Close() // no more input on scanner, but target log not yet found -> close current logreader (precautionary)
-
-		// we got here, because the logstream ended (no more input on scanner), so we check if maybe the container crashed
+		// we got here, because the logstream ended, so the container most likely did, too
 		if strings.Contains(previousline, "level=fatal") {
-			// case 1: last log line we saw contained a fatal error, so probably it crashed and we want to retry on restart
 			l.Log().Warnf("warning: encountered fatal log from node %s (retrying %d/%d): %s", node.Name, i, backOffLimit, previousline)
-			out.Close()
-			time.Sleep(500 * time.Millisecond)
-			continue
 		} else {
-			l.Log().Tracef("Non-fatal last log line in node %s: %s", node.Name, previousline)
-			// case 2: last log line we saw did not contain a fatal error, so we break the loop here and return a generic error
+			restarts++
+			if restarts >= k3d.DefaultNodeWaitForLogMessageRestartLimit {
+				break
+			}
+			l.Log().Warnf("Node '%s' ended before it was ready, waiting for it to restart (%d/%d). Last log line: %s", node.Name, restarts, k3d.DefaultNodeWaitForLogMessageRestartLimit, previousline)
+		}
+		if i == backOffLimit || !nodeWaitUntilRunning(ctx, runtime, node) {
 			break
 		}
 	}
 
+	if ctx.Err() != nil {
+		return fmt.Errorf("stopped waiting for log message '%s' of node %s: %w", message, node.Name, ctx.Err())
+	}
+
+	errMsg := fmt.Errorf("error waiting for log line `%s` from node '%s': stopped returning log lines, the last one is `%s`", message, node.Name, previousline)
+	if lastErr != nil {
+		errMsg = fmt.Errorf("%v: %w", errMsg, lastErr)
+	}
 	running, status, err := runtime.GetNodeStatus(ctx, node)
 	if err == nil {
-		return fmt.Errorf("%v: node %s is running=%v in status=%s", errMsg, node.Name, running, status)
+		return fmt.Errorf("%w: node %s is running=%v in status=%s", errMsg, node.Name, running, status)
 	}
 	return errMsg
+}
+
+// nodeScanLogs follows the logs of a node until it finds the message (in lower case) or the logs end.
+// It also returns the last line that it has read.
+func nodeScanLogs(ctx context.Context, runtime runtimes.Runtime, node *k3d.Node, message string, since time.Time) (bool, string, error) {
+	out, err := runtime.GetNodeLogs(ctx, node, since, &runtimeTypes.NodeLogsOpts{Follow: true})
+	if out != nil {
+		defer out.Close()
+	}
+	if err != nil {
+		return false, "", fmt.Errorf("failed to get the logs: %w", err)
+	}
+
+	scanner := bufio.NewScanner(out)
+	previousline := ""
+	for scanner.Scan() {
+		if ctx.Err() != nil {
+			return false, previousline, ctx.Err()
+		}
+		if strings.Contains(os.Getenv(k3d.K3dEnvLogNodeWaitLogs), string(node.Role)) {
+			l.Log().Tracef(">>> Parsing log line: `%s`", scanner.Text())
+		}
+		if strings.Contains(strings.ToLower(scanner.Text()), message) {
+			l.Log().Tracef("Found target message `%s` in log line `%s`", message, scanner.Text())
+			return true, scanner.Text(), nil
+		}
+		previousline = scanner.Text()
+	}
+	return false, previousline, scanner.Err()
+}
+
+// nodeRestartTimeout is how long to wait for a node that the runtime is restarting. Docker doubles
+// its delay with every restart, up to one minute.
+const nodeRestartTimeout = 70 * time.Second
+
+// nodeExitedGracePeriod is how long a node may be stopped before we take it for gone: between two
+// starts, Docker reports a container as "restarting", but Podman as "exited".
+var nodeExitedGracePeriod = 10 * time.Second
+
+// nodeWaitUntilRunning waits for a node that may just be restarting, and returns whether it runs.
+func nodeWaitUntilRunning(ctx context.Context, runtime runtimes.Runtime, node *k3d.Node) bool {
+	start := time.Now()
+	for {
+		// The runtime may notice the end of a container a moment after its streams are closed.
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(500 * time.Millisecond):
+		}
+		running, status, err := runtime.GetNodeStatus(ctx, node)
+		limit := nodeExitedGracePeriod
+		if err == nil && status == k3d.NodeStatusRestarting {
+			limit = nodeRestartTimeout
+		} else if err == nil && running {
+			return true
+		}
+		if time.Since(start) > limit {
+			l.Log().Debugf("Node '%s' does not come back: running=%v, status=%s, err=%v", node.Name, running, status, err)
+			return false
+		}
+	}
 }
 
 // NodeFilterByRoles filters a list of nodes by their roles

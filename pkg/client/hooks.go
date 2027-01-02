@@ -22,15 +22,36 @@ THE SOFTWARE.
 package client
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"time"
 
 	"github.com/goodhosts/hostsfile"
 	"github.com/k3d-io/k3d/v5/pkg/actions"
+	l "github.com/k3d-io/k3d/v5/pkg/logger"
 	"github.com/k3d-io/k3d/v5/pkg/runtimes"
 	k3d "github.com/k3d-io/k3d/v5/pkg/types"
 )
+
+// hostAliasesAttempts is how often to try to write /etc/hosts of a node
+const hostAliasesAttempts = 5
+
+// injectHostAliases writes the host aliases to /etc/hosts of a node. A node that has just joined
+// may still restart, for example when k3s loses its connection to the server while it sets up the
+// network. Then it starts over: the runtime creates a new /etc/hosts for every start.
+func injectHostAliases(ctx context.Context, runtime runtimes.Runtime, node *k3d.Node, hostAliases []k3d.HostAlias) error {
+	for i := 1; ; i++ {
+		err := NewHostAliasesInjectEtcHostsAction(runtime, hostAliases).Run(ctx, node)
+		if err == nil || ctx.Err() != nil || i == hostAliasesAttempts {
+			return err
+		}
+		l.Log().Warnf("Failed to write /etc/hosts of node '%s', trying again in case it restarts (%d/%d): %v", node.Name, i, hostAliasesAttempts, err)
+		if !nodeWaitUntilRunning(ctx, runtime, node) {
+			return err
+		}
+	}
+}
 
 func NewHostAliasesInjectEtcHostsAction(runtime runtimes.Runtime, hostAliases []k3d.HostAlias) actions.RewriteFileAction {
 	return actions.RewriteFileAction{

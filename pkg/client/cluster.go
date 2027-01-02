@@ -1154,7 +1154,7 @@ func applyClusterEnvironment(
 	for _, node := range append(servers, agents...) {
 		currNode := node
 		postStartErrgrp.Go(func() error {
-			return NewHostAliasesInjectEtcHostsAction(runtime, hostAliases).Run(postStartErrgrpCtx, currNode)
+			return injectHostAliases(postStartErrgrpCtx, runtime, currNode, hostAliases)
 		})
 	}
 

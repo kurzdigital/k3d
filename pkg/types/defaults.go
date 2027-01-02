@@ -95,5 +95,9 @@ func GetDefaultObjectName(name string) string {
 // This makes sense e.g. when a new server is waiting to join an existing cluster and has to wait for other learners to finish.
 const DefaultNodeWaitForLogMessageCrashLoopBackOffLimit = 10
 
+// DefaultNodeWaitForLogMessageRestartLimit is the same limit for a container that ends without a fatal log message.
+// It is lower, because this is also what a wrong argument for k3s looks like, and that should not take minutes to fail.
+const DefaultNodeWaitForLogMessageRestartLimit = 5
+
 // DefaultNetwork defines the default (Docker) runtime network
 const DefaultRuntimeNetwork = "bridge"
