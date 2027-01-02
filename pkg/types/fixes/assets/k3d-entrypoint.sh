@@ -11,7 +11,12 @@ echo "[$(date -Iseconds)] Running k3d entrypoints..." >> "$LOGFILE"
 
 for entrypoint in /bin/k3d-entrypoint-*.sh ; do
   echo "[$(date -Iseconds)] Running $entrypoint"  >> "$LOGFILE"
-  "$entrypoint"  >> "$LOGFILE" 2>&1 || exit 1
+  "$entrypoint"  >> "$LOGFILE" 2>&1 || {
+    # The log file is hard to get at when the node does not stay up, the log of the container is not.
+    echo "k3d entrypoint $entrypoint failed, last lines of $LOGFILE:" >&2
+    tail -n 10 "$LOGFILE" >&2
+    exit 1
+  }
 done
 
 echo "[$(date -Iseconds)] Finished k3d entrypoint scripts!" >> "$LOGFILE"
