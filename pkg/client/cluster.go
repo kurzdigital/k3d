@@ -1062,7 +1062,7 @@ func ClusterStart(ctx context.Context, runtime k3drt.Runtime, cluster *k3d.Clust
 			for _, node := range append(servers, agents...) {
 				currNode := node
 				postStartErrgrp.Go(func() error {
-					return NewHostAliasesInjectEtcHostsAction(runtime, clusterStartOpts.HostAliases).Run(postStartErrgrpCtx, currNode)
+					return injectHostAliases(postStartErrgrpCtx, runtime, currNode, clusterStartOpts.HostAliases)
 				})
 			}
 
