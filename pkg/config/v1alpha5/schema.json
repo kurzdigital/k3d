@@ -241,6 +241,31 @@
             "gpuRequest": {
               "type": "string"
             },
+            "devices": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "dockerRuntime": {
+              "type": "string",
+              "examples": [
+                "nvidia",
+                "crun",
+                "kata"
+              ]
+            },
+            "autoGpu": {
+              "type": "string",
+              "enum": [
+                "",
+                "auto",
+                "nvidia",
+                "amd",
+                "intel",
+                "none"
+              ]
+            },
             "serversMemory": {
               "type": "string"
             },
