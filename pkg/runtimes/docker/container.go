@@ -26,6 +26,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"regexp"
 	"time"
 
 	"github.com/docker/docker/api/types"
@@ -105,6 +106,15 @@ func removeContainer(ctx context.Context, ID string) error {
 	}
 	defer docker.Close()
 
+	return removeContainerWithClient(ctx, docker, ID)
+}
+
+// podmanNetnsKillDenied matches the only complaint of rootless Podman that is harmless:
+// AppArmor may forbid it to stop pasta, which then ends by itself. Podman joins all errors
+// of a cleanup, so the message must hold this one and nothing else.
+var podmanNetnsKillDenied = regexp.MustCompile(`network: 1 error occurred:\s+\* rootless netns: kill network process: permission denied\s*$`)
+
+func removeContainerWithClient(ctx context.Context, docker client.APIClient, ID string) error {
 	// (1) define remove options
 	options := container.RemoveOptions{
 		RemoveVolumes: true,
@@ -113,6 +123,12 @@ func removeContainer(ctx context.Context, ID string) error {
 
 	// (2) remove container
 	if err := docker.ContainerRemove(ctx, ID, options); err != nil {
+		if podmanNetnsKillDenied.MatchString(err.Error()) {
+			if _, inspectErr := docker.ContainerInspect(ctx, ID); client.IsErrNotFound(inspectErr) {
+				l.Log().Warnf("Container '%s' is removed, but the runtime reported: %v", ID, err)
+				return nil
+			}
+		}
 		return fmt.Errorf("docker failed to remove the container '%s': %w", ID, err)
 	}
 

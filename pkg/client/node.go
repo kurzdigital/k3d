@@ -1341,6 +1341,7 @@ func CopyNode(ctx context.Context, src *k3d.Node, opts CopyNodeOpts) (*k3d.Node,
 	}
 
 	result := targetCopy.(*k3d.Node)
+	result.IP = src.IP // the deep copy loses it, netip.Addr has only unexported fields
 
 	if !opts.keepState {
 		// ensure that node state is empty

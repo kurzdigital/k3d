@@ -464,19 +464,22 @@ ClusterCreatOpts:
 		// ensure global env
 		node.Env = append(node.Env, clusterCreateOpts.GlobalEnv...)
 
+		// Static IPs for servers and agents: a k3s node that comes back with another
+		// IP exits once to pick it up. Podman assigns a new IP on every container
+		// start, so with dynamic IPs such a node would restart forever.
+		if cluster.Network.IPAM.Managed && (node.Role == k3d.ServerRole || node.Role == k3d.AgentRole) {
+			ip, err := GetIP(ctx, runtime, &cluster.Network)
+			if err != nil {
+				return fmt.Errorf("failed to find free IP in network %s: %w", cluster.Network.Name, err)
+			}
+			cluster.Network.IPAM.IPsUsed = append(cluster.Network.IPAM.IPsUsed, ip) // make sure that we're not reusing the same IP next time
+			node.IP.Static = true
+			node.IP.IP = ip
+			node.RuntimeLabels[k3d.LabelNodeStaticIP] = ip.String()
+		}
+
 		// node role specific settings
 		if node.Role == k3d.ServerRole {
-			if cluster.Network.IPAM.Managed {
-				ip, err := GetIP(ctx, runtime, &cluster.Network)
-				if err != nil {
-					return fmt.Errorf("failed to find free IP in network %s: %w", cluster.Network.Name, err)
-				}
-				cluster.Network.IPAM.IPsUsed = append(cluster.Network.IPAM.IPsUsed, ip) // make sure that we're not reusing the same IP next time
-				node.IP.Static = true
-				node.IP.IP = ip
-				node.RuntimeLabels[k3d.LabelNodeStaticIP] = ip.String()
-			}
-
 			node.ServerOpts.KubeAPI = cluster.KubeAPI
 
 			// the cluster has an init server node, but its not this one, so connect it to the init node

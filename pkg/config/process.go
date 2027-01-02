@@ -57,7 +57,12 @@ func ProcessSimpleConfig(simpleConfig *conf.SimpleConfig, runtime k3drt.Runtime)
 		}
 	}
 
-	if err := applyAutoGPU(simpleConfig, runtimeNvidiaSupport(runtime)); err != nil {
+	if opts := simpleConfig.Options.Runtime; opts.AutoGPU != "" && opts.AutoGPU != string(gpu.VendorNone) && nodesKeepID(runtime) {
+		// Podman already passes every host device into a privileged rootless
+		// container. Requesting one again fails: the node's root is a subordinate
+		// UID here and may not open devices such as /dev/dri/card0.
+		l.Log().Infoln("[auto-gpu] Nodes run with userns=keep-id and see all host devices already. No device request added; driver libraries are not injected.")
+	} else if err := applyAutoGPU(simpleConfig, runtimeNvidiaSupport(runtime)); err != nil {
 		return err
 	}
 
@@ -90,6 +95,19 @@ func runtimeNvidiaSupport(runtime k3drt.Runtime) func() nvidiaSupport {
 			NvidiaRuntime: info.HasNvidiaRuntime,
 		}
 	}
+}
+
+// nodesKeepID reports whether the runtime starts nodes with userns=keep-id.
+func nodesKeepID(runtime k3drt.Runtime) bool {
+	if runtime == nil {
+		return false
+	}
+	info, err := runtime.Info()
+	if err != nil {
+		l.Log().Debugf("[auto-gpu] could not query runtime info for the user namespace mode: %v", err)
+		return false
+	}
+	return info.NodesKeepID
 }
 
 // applyAutoGPU resolves the --auto-gpu flag (if set) to a vendor and merges
